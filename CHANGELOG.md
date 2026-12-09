@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6](https://github.com/cockroachdb/copilot-plugin/compare/v0.1.5...v0.1.6) (2026-12-09)
+
+
+### Bug Fixes
+
+* check executable SQL tokens in the safety hook ([#9](https://github.com/cockroachdb/copilot-plugin/issues/9)) ([870161f](https://github.com/cockroachdb/copilot-plugin/commit/870161f9dcdf92169996b28124f818c313f329de))
+
 ## [0.1.5](https://github.com/cockroachdb/copilot-plugin/compare/v0.1.4...v0.1.5) (2026-10-09)
 
 
