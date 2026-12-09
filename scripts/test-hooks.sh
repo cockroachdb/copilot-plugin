@@ -91,6 +91,8 @@ else
 fi
 
 echo
+python3 "$ROOT/tests/test_sql_hook.py" || fails=$((fails + 1))
+
 if [ "$fails" -eq 0 ]; then
   echo "All hook regression tests passed."
 else
