@@ -22,6 +22,19 @@ import sys
 CODEX = "--codex" in sys.argv[1:]
 
 
+IDENT_START = r"[A-Za-z_\x80-\U0010ffff]"
+IDENT_CHARS = r"A-Za-z_0-9\x80-\U0010ffff"
+# An identifier may contain '$'. A dollar-quote tag may use the same characters
+# except '$' itself. Consume whole identifiers before considering another opener.
+SQL_TOKEN = re.compile(
+    rf"""--[^\n]* | /\* | [eEb]' | ["'] | \$(?:{IDENT_START}[{IDENT_CHARS}]*)?\$
+       | {IDENT_START}[{IDENT_CHARS}$]* | [0-9]+ | [ \t\r\f\n]+ | .""",
+    re.VERBOSE | re.DOTALL,
+)
+COMMENT_DELIMITER = re.compile(r"/\*|\*/")
+CONTINUED_STRING = re.compile(r"[ \t\r\f]*\n[ \t\r\f\n]*'")
+
+
 def deny(reason):
     hook_output = {
         "hookEventName": "PreToolUse",
@@ -55,6 +68,67 @@ def warn(message):
     sys.exit(0)
 
 
+def block_comment_end(sql, pos):
+    depth = 1
+    for delimiter in COMMENT_DELIMITER.finditer(sql, pos):
+        depth += 1 if delimiter.group() == "/*" else -1
+        if depth == 0:
+            return delimiter.end()
+    return len(sql)
+
+
+def quoted_end(sql, pos, opener):
+    quote = opener[-1]
+    # CockroachDB gives E'...', e'...' and lowercase b'...' backslash escapes.
+    escapes = len(opener) == 2
+    while pos < len(sql):
+        char = sql[pos]
+        pos += 1
+        if escapes and char == "\\":
+            pos += 1
+        elif char == quote:
+            if sql.startswith(quote, pos):
+                pos += 1
+                continue
+            # A newline can join another literal to the same escape string.
+            if escapes:
+                continuation = CONTINUED_STRING.match(sql, pos)
+                if continuation:
+                    pos = continuation.end()
+                    continue
+            break
+    return min(pos, len(sql))
+
+
+def executable_sql(sql):
+    """Keep SQL code and statement boundaries, masking comments and quoted tokens."""
+    parts = []
+    pos = 0
+    while pos < len(sql):
+        match = SQL_TOKEN.match(sql, pos)
+        token = match.group()
+        pos = match.end()
+        if token == "/*":
+            end = block_comment_end(sql, pos)
+            parts.append("\n" if sql.find("\n", pos, end) != -1 else " ")
+            pos = end
+        elif token.startswith("--"):
+            parts.append(" ")
+        elif token in ("'", '"', "E'", "e'", "b'"):
+            pos = quoted_end(sql, pos, token)
+            parts.append("?")
+        elif len(token) >= 2 and token.startswith("$") and token.endswith("$"):
+            close = sql.find(token, pos)
+            pos = len(sql) if close == -1 else close + len(token)
+            parts.append("?")
+        elif "$" in token or not token.isascii():
+            # Such an identifier cannot be one of the ASCII policy keywords.
+            parts.append("?")
+        else:
+            parts.append(token.upper())
+    return "".join(parts)
+
+
 def main():
     try:
         data = json.load(sys.stdin)
@@ -77,16 +151,16 @@ def main():
     if not isinstance(tool_input, dict):
         sys.exit(0)
     sql = tool_input.get("sql", "") or tool_input.get("statement", "")
-    if not sql:
+    if not isinstance(sql, str) or not sql:
         sys.exit(0)
 
-    sql_upper = sql.upper()
+    sql_upper = executable_sql(sql)
 
-    if re.search(r"DROP\s+DATABASE", sql_upper):
+    if re.search(r"\bDROP\s+DATABASE\b", sql_upper):
         deny("DROP DATABASE is blocked by CockroachDB plugin safety hook. "
              "Use DROP TABLE for individual tables instead.")
 
-    if re.search(r"^\s*TRUNCATE\s", sql_upper, re.MULTILINE):
+    if re.search(r"(?:^|[;\n])[ \t\r\f]*TRUNCATE\b(?!\s*\()", sql_upper):
         deny("TRUNCATE is blocked by CockroachDB plugin safety hook. "
              "Use DELETE with a WHERE clause for targeted row removal.")
 
@@ -96,7 +170,7 @@ def main():
              "id UUID PRIMARY KEY DEFAULT gen_random_uuid()")
 
     ddl_count = len(re.findall(
-        r"(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|SEQUENCE|TYPE|SCHEMA)",
+        r"\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|SEQUENCE|TYPE|SCHEMA)\b",
         sql_upper
     ))
     if ddl_count > 1:
