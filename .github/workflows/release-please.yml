@@ -34,6 +34,7 @@ jobs:
             .github/hooks/ \
             .github/skills/ \
             scripts/ \
+            tests/test_sql_hook.py \
             assets/ \
             README.md \
             LICENSE
